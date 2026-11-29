@@ -366,7 +366,7 @@
   <header>
     <div class="hdr-top">
       <div class="brand">
-        <div class="termline"><span class="prompt">tvm@desk</span><span class="sep">:~$</span> watch --pairs=4 --mode=live<span class="cursor" aria-hidden="true"></span></div>
+        <div class="termline"><span class="prompt">tvm@desk</span><span class="sep">:~$</span> watch --pairs=5 --mode=live<span class="cursor" aria-hidden="true"></span></div>
         <h1>Panel de trading — 5 sistemas</h1>
       </div>
       <div class="hdr-actions">
@@ -845,6 +845,8 @@ function pullbackBreakdownBox(p) {
   if (!a || !a.long || !a.short) return null;
   const best = a.best === "LONG" ? a.long : a.short;
   const bestLabel = a.best === "LONG" ? "Compra" : "Venta";
+  const bestScore = a.best === "LONG" ? p.score_b : p.score_s;
+  const minScore = p.min_score || DASH_MIN_SCORE;
   const d = detailsBox(p.name + ":pullbackbreak",
     "¿Pullback confirmado? — " + bestLabel + " " + best.score + "/" + best.max + " condiciones");
   d.appendChild(el("div", "note",
@@ -852,7 +854,9 @@ function pullbackBreakdownBox(p) {
     + (best.ready
       ? (best.independent_ready
         ? "Pullback listo técnicamente; riesgo, noticias y horario todavía pueden impedir operar."
-        : "El setup está completo, pero la ruta independiente está bloqueada por filtros adicionales.")
+        : (bestScore >= minScore
+          ? "Setup completo con score tendencial suficiente (≥ " + minScore + "); opera vía estrategia principal."
+          : "El setup está completo, pero la ruta independiente está bloqueada por filtros adicionales."))
       : "Todavía faltan " + (best.max - best.score) + " condición(es) en la dirección más cercana.")));
   [["Compra", a.long], ["Venta", a.short]].forEach(([label, side]) => {
     d.appendChild(el("div", "score-break-h", label + " " + side.score + "/" + side.max + " condiciones"));
@@ -1205,8 +1209,14 @@ function renderCard(p, history, newsWindowHours, ohlcHist) {
   if (p.mode === "ACTIVA" && p.trade) {
     const t = p.trade;
     card.appendChild(levelBar(t, p.price, dec));
-    if (p.rebound_exit) card.appendChild(el("div", "alert warn",
-      "⚠️ Señal tendencial contraria: revisa la salida del rebote. La posición sigue ACTIVA hasta que confirmes el cierre en el bróker."));
+    if (p.rebound_exit) {
+      const rxMsgs = {
+        CONTINUACION_TENDENCIA: "⚠️ Señal tendencial contraria: revisa la salida del rebote. La posición sigue ACTIVA hasta que confirmes el cierre en el bróker.",
+        REBOTE_INVALIDADO: "⚠️ Rebote invalidado: el cierre diario rompió el extremo de la señal. La posición sigue ACTIVA hasta que confirmes el cierre en el bróker.",
+        REBOTE_TIEMPO: "⏰ Rebote alcanzó el máximo de 5 días de trading: revisa el cierre en el bróker.",
+      };
+      card.appendChild(el("div", "alert warn", rxMsgs[p.rebound_exit] || rxMsgs.CONTINUACION_TENDENCIA));
+    }
     const pnlCls = t.pnl_pips >= 0 ? "pos" : "neg";
     const mfeStr = (t.mfe_pips >= 0 ? "+" : "") + t.mfe_pips + " " + uni + " (" + (t.mfe_r >= 0 ? "+" : "") + t.mfe_r + "R)"
       + (t.nivel_max ? " · llegó a " + t.nivel_max : "");
@@ -1310,7 +1320,7 @@ function renderCard(p, history, newsWindowHours, ohlcHist) {
     }
     if (o.pullback_vs_market) {
       card.appendChild(pullbackOptionBox(o.pullback_vs_market,
-        {entry: o.entrada, sl: o.sl, tp: o.tp2, lots: o.lotes}));
+        {entry: o.entrada, sl: o.sl, tp: o.tp2, lots: o.lotes}, dec));
     }
 
     const actsPend = el("div", "actions");
@@ -1822,6 +1832,7 @@ function render(state) {
     if (p.trade && (p.trade.tp_tocado_vivo || p.trade.sl_tocado)) alerts.push(p.name + ": TP/SL alcanzado — cerrar y anotar resultado");
     else if (p.trade && p.trade.tp_tocado) alerts.push(p.name + ": el precio tocó el TP y retrocedió — revisar broker");
     if (p.trade && p.trade.five_day === "CERRAR") alerts.push(p.name + ": regla de los 5 días — cerrar el trade");
+    if (p.rebound_exit) alerts.push(p.name + ": salida de rebote (" + p.rebound_exit + ") — revisar broker");
   });
   const banner = $("banner");
   if (alerts.length) {
@@ -1934,18 +1945,22 @@ const API = STATIC
 
 let latestScoreHistory = {};
 let latestOhlcHistory = {};
+let lastRenderedState = null;
 let scoreHistoryEtag = null;
 let ohlcHistoryEtag = null;
 
 function renderStaticFreshness(state) {
   const el = $("banner-static");
   if (!STATIC) { el.style.display = "none"; return; }
+  const marketClosed = state.market && state.market.open === false;
   const lastWave = parseTs(state.last_wave);
   const ageMin = lastWave ? Math.round((new Date() - lastWave) / 60000) : null;
   // Mostrar en la hora local de quien mira el celular, no el string UTC
   // crudo que escribió el runner de GitHub Actions -- ver parseTs().
   const cuando = lastWave ? lastWave.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}) : "desconocida";
-  if (ageMin === null) {
+  if (marketClosed) {
+    el.textContent = "📸 Instantánea del cierre previo (mercado cerrado) — solo lectura, sin botones.";
+  } else if (ageMin === null) {
     el.textContent = "📸 Instantánea estática — hora del último ciclo desconocida.";
   } else if (ageMin > 45) {
     el.textContent = "📸 Instantánea de las " + cuando + " (hace " + ageMin + " min) — "
@@ -1969,6 +1984,7 @@ async function poll() {
   try {
     const r = await fetch(bustCache(API.state), STATIC ? {cache: "no-store"} : {});
     const state = await r.json();
+    lastRenderedState = state;
     render(state);
     renderStaticFreshness(state);
   } catch (e) {
@@ -1977,12 +1993,14 @@ async function poll() {
 }
 
 async function pollHistory() {
+  let updated = false;
   try {
     const r = await fetch(bustCache(API.score),
       STATIC ? {cache: "no-store"} : (scoreHistoryEtag ? {headers: {"If-None-Match": scoreHistoryEtag}} : {}));
     if (r.status === 200) {
       scoreHistoryEtag = r.headers.get("ETag");
       latestScoreHistory = await r.json();
+      updated = true;
     }
   } catch (e) { /* se reintenta en el próximo poll */ }
   try {
@@ -1991,8 +2009,10 @@ async function pollHistory() {
     if (r.status === 200) {
       ohlcHistoryEtag = r.headers.get("ETag");
       latestOhlcHistory = await r.json();
+      updated = true;
     }
   } catch (e) { /* se reintenta en el próximo poll */ }
+  if (updated && lastRenderedState) render(lastRenderedState);
 }
 
 setInterval(() => {
