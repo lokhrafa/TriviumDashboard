@@ -228,10 +228,6 @@
   .spark-wrap { position: relative; margin: 6px 0 2px; }
   .spark-legend { display: flex; gap: 14px; font-family: var(--font-mono); font-size: 10.5px; color: var(--text-secondary); margin-bottom: 2px; }
   .spark-legend .key { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 4px; border-radius: 1px; }
-  .ema-trend-line { margin: 5px 54px 0; font-family: var(--font-mono); font-size: 10.5px; color: var(--text-secondary); }
-  .ema-trend-line.up { color: var(--good-text); }
-  .ema-trend-line.down { color: var(--critical); }
-
   .levels { margin: 10px 0 4px; }
   .level-track { position: relative; height: 26px; }
   .level-line { position: absolute; left: 0; right: 0; top: 16px; height: 2px; background: var(--baseline); border-radius: 1px; }
@@ -1008,48 +1004,6 @@ function levelBar(o, price, dec) {
 // ── Gráfico de precio propio: close + EMA20/50 + niveles de la orden/señal ──
 // history: filas de ohlc_<par>.csv (ver dashboard.py append_ohlc_snapshot).
 // levels: {entry, sl, tp1, tp2} de la orden pendiente/activa/señal actual, o null.
-function emaTrendSummary(history) {
-  const fields = ["ema20", "ema50", "ema200"];
-  const states = fields.map(field => {
-    const pts = (history || []).filter(h => h[field] != null);
-    if (pts.length < 2) return null;
-    let direction = 0;
-    let startIndex = pts.length - 1;
-    for (let i = pts.length - 1; i > 0; i--) {
-      const delta = pts[i][field] - pts[i - 1][field];
-      if (delta === 0) continue;
-      const sign = delta > 0 ? 1 : -1;
-      if (direction === 0) {
-        direction = sign;
-        startIndex = i - 1;
-      } else if (sign !== direction) {
-        startIndex = i;
-        break;
-      }
-    }
-    return {direction, startIndex, pts};
-  });
-  if (states.some(state => !state)) return {direction: "flat", label: "—"};
-
-  const directions = states.map(state => state.direction);
-  if (directions.some(direction => direction !== directions[0])) {
-    return {direction: "flat", label: "EMAs en direcciones distintas"};
-  }
-
-  const commonStart = Math.max(...states.map(state => state.startIndex));
-  const commonPoint = states[0].pts[commonStart];
-  const startDate = new Date(commonPoint.timestamp);
-  const endDate = new Date(states[0].pts[states[0].pts.length - 1].timestamp);
-  if (Number.isNaN(startDate.valueOf()) || Number.isNaN(endDate.valueOf())) {
-    return {direction: "flat", label: "—"};
-  }
-  const elapsed = Math.max(0, Math.min(90, Math.floor((endDate - startDate) / 86400000)));
-  const arrow = directions[0] > 0 ? "↑" : directions[0] < 0 ? "↓" : "→";
-  const date = startDate.toLocaleDateString("es", {day: "2-digit", month: "short"});
-  const direction = directions[0] > 0 ? "up" : "down";
-  return {direction, label: `Desde el ${date} · ${arrow} las 3 EMAs · aprox. ${elapsed} días`};
-}
-
 function priceChart(history, levels) {
   const wrap = el("div", "spark-wrap");
   const pts = (history || []).filter(h => h.close != null);
@@ -1146,11 +1100,6 @@ function priceChart(history, levels) {
   linePath("close", "price-close");
 
   wrap.appendChild(svg);
-  const trend = emaTrendSummary(pts);
-  const trendLine = el("div", "ema-trend-line " + trend.direction);
-  trendLine.setAttribute("class", "ema-trend-line " + trend.direction);
-  trendLine.textContent = trend.label;
-  wrap.appendChild(trendLine);
   return wrap;
 }
 
